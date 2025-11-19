@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VecSkill Architecture</title>
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      background: #111;
+      color: #fff;
+      font-family: "Segoe UI", sans-serif;
+      line-height: 1.6;
+    }
+
+    .container {
+      max-width: 1400px;
+      margin: auto;
+      padding: 20px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    pre {
+      background: #1c1c1c;
+      padding: 20px;
+      border-radius: 10px;
+      font-size: 14px;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    h1 {
+      text-align: center;
+      margin-bottom: 15px;
+      color: #00eaff;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h1>VecSkill System Architecture</h1>
+
+    <pre>
+กรรมการ Server Internet 10.28.0.X
+   |
+   └── Router 172.16.48.1                     (Gateway ออก Internet ทั้งระบบ)
+         |
+         ├── Config Computer                  (ใช้ตั้งค่า Cisco / ทดสอบ Internet)
+         |
+         └── Cisco Switch 172.16.48.254       (Layer 3 Switch: VLAN + DHCP + Routing)
+                |
+                ├── GE1 (Trunk)               (ส่ง VLAN1 / VLAN2 / VLAN3 เข้าหา Proxmox)
+                │         ↓
+                │      Switch Hub (โซน Server ภายใน)
+                │         |
+                │         ├── Config Computer (ตั้งค่า Proxmox)
+                │         |
+                │         └── Server Computer (Proxmox Host)
+                │               |
+                │               ├── Proxmox Host (VLAN Tagging)
+                │               │       - รับ VLAN Tag จาก Cisco
+                │               │       - vmbr0.1 = VLAN1 (Server Zone)
+                │               │       - vmbr0.2 = VLAN2 (Dev Zone)
+                │               │       - vmbr0.3 = VLAN3 (IoT Zone)
+                │               |
+                │               ├── VM1 (Infrastructure / DevOps Server)
+                │               │       IP: 172.16.1.11  (VLAN1)
+                │               │       DNS: devops-server.vecskill.ovec
+                │               │
+                │               │       ├── DNS Server (Domain: vecskill.ovec)
+                │               │       │     ├── devops-server.vecskill.ovec → 172.16.1.11 (VM1)
+                │               │       │     ├── gitlab.vecskill.ovec        → 172.16.1.11:8929
+                │               │       │     ├── portainer.vecskill.ovec     → 172.16.1.11:9000
+                │               │       │     ├── grafana.vecskill.ovec       → 172.16.1.11:3000
+                │               │       │     ├── vecskill.ovec               → 172.16.1.12 (VM2 Front)
+                │               │       │     └── api.vecskill.ovec           → 172.16.1.12:7000 (VM2 API)
+                │               │       |
+                │               │       ├── Certificate Authority (CA)
+                │               │       │       - ออกใบ cert สำหรับระบบภายใน
+                │               │       │       - ทำงานร่วมกับ Caddy / mkcert
+                │               │       |
+                │               │       ├── Docker Compose (DevOps Stack)
+                │               │       │       ├── Caddy Reverse Proxy (HTTPS + Domain)
+                │               │       │       │       - Reverse proxy ไป GitLab, Portainer, VM2
+                │               │       │       ├── GitLab CE           :8929
+                │               │       │       ├── GitLab Runner       :2222
+                │               │       │       ├── MQTT Broker         :1883 
+                │               │       │       ├── Grafana             :3000
+                │               │       │       └── Portainer           :9000
+                │               │       |
+                │               │       └── GitLab Runner (CI/CD)
+                │               │               - ดึงโค้ดจาก GitLab เวลา Dev push
+                │               │               - Build frontend/backend
+                │               │               - Build docker images
+                │               │               - Push image ไป registry
+                │               │               - SSH → VM2
+                │               │               - Deploy อัตโนมัติ:
+                │               │                       docker compose pull
+                │               │                       docker compose up -d
+                │               │               ➜ อัปเดต Production อัตโนมัติทุกครั้งที่ push สำเร็จ
+                │               |
+                │               └── VM2 (Production Server)
+                │                       IP: 172.16.1.12  (VLAN1)
+                │                       DNS: vecskill.ovec / api.vecskill.ovec
+                │                       |
+                │                       └── Docker Compose (Production Stack)
+                │                               ├── Backend     :7000
+                │                               ├── Frontend    :3000
+                │                               ├── PhpMyAdmin  :8080
+                │                               └── MySQL       :3306
+                │
+                ├── GE2 VLAN3 (IoT Zone) 172.16.3.X
+                │         ↓
+                │      Router WiFi ESP32-UDVC
+                │         └── ESP32 Sensors
+                │                 └── ส่ง MQTT → MQTT Broker บน VM1 (ผ่าน Routing L3)
+                │
+                └── GE3 VLAN2 (Dev Zone) 172.16.2.X
+                          ↓
+                       Switch Hub (Dev Workstation)
+                          |
+                          └── Dev Computer
+                                  - เขียนโค้ด frontend/backend
+                                  - git remote → GitLab (VM1)
+                                  - Push โค้ด → Runner Build/Deploy → อัปเดต VM2 อัตโนมัติ
+backend/
+ ├── src/
+ │   ├── config/
+ │   │    ├── env.js              (โหลด dotenv, config ต่าง ๆ)
+ │   │    └── db.js               (instance ของ knex)
+ │   │
+ │   ├── middlewares/
+ │   │    ├── auth.middleware.js  (ตรวจ JWT, เช็ก role admin/viewer)
+ │   │    ├── error.middleware.js (จัดการ error กลาง)
+ │   │    └── cors.middleware.js  (ใช้ cors())
+ │   │
+ │   ├── modules/
+ │   │    ├── auth/
+ │   │    │    ├── auth.controller.js
+ │   │    │    ├── auth.service.js
+ │   │    │    └── auth.routes.js
+ │   │    │
+ │   │    ├── users/
+ │   │    │    ├── users.controller.js    (create/delete user, เปลี่ยน role)
+ │   │    │    ├── users.service.js
+ │   │    │    ├── users.repository.js    (ใช้ knex คุยกับตาราง users, roles)
+ │   │    │    └── users.routes.js
+ │   │    │
+ │   │    ├── devices/
+ │   │    │    ├── devices.controller.js  (จัดการ ESP32/DEVICEID)
+ │   │    │    ├── devices.service.js
+ │   │    │    ├── devices.repository.js
+ │   │    │    └── devices.routes.js
+ │   │    │
+ │   │    ├── dashboards/
+ │   │    │    ├── dashboards.controller.js (upload PNG, list dashboard)
+ │   │    │    ├── dashboards.service.js
+ │   │    │    ├── dashboards.repository.js
+ │   │    │    └── dashboards.routes.js
+ │   │    │
+ │   │    └── sensors/   (optional เอาคะแนนเพิ่ม)
+ │   │         ├── sensors.controller.js   (อ่านค่า summary)
+ │   │         ├── sensors.service.js
+ │   │         ├── sensors.repository.js
+ │   │         └── sensors.routes.js
+ │   │
+ │   ├── docs/
+ │   │    ├── swagger.js          (swagger-jsdoc config)
+ │   │
+ │   ├── app.js                   (รวม middleware, routes, swagger)
+ │   └── server.js                (start express)
+ │
+ ├── knexfile.js
+ ├── .env
+ └── package.json
+[ User Browser ]
+       |
+       |  เปิดเว็บ → https://vecskill.ovec
+       v
+─────────────────────────────────────────────
+                FRONTEND (Nuxt 3)
+─────────────────────────────────────────────
+       |
+       ├── Layout
+       │      ├── default.vue    (หน้า viewer/admin ทั่วไป)
+       │      └── dashboard.vue  (หน้า main หลัง login)
+       |
+       ├── Middleware
+       │      ├── auth.global.js  → เช็ก JWT ใน Pinia
+       │      ├── is-admin.js     → ถ้าไม่ใช่ admin รีไดเรก
+       │      └── is-viewer.js    → ถ้าไม่ใช่ viewer รีไดเรก
+       |
+       ├── Store (Pinia)
+       │      ├── auth.js
+       │      │     - token (JWT)
+       │      │     - role ('admin' | 'viewer')
+       │      │     - user info
+       │      │     - login() / logout()
+       │      └── dashboard.js
+       │            - device list
+       │            - dashboard list
+       │            - sensor summary
+       |
+       ├── Pages
+       │      ├── login.vue
+       │      │      - กรอก email/password
+       │      │      - ส่ง POST /api/auth/login
+       │      │      - ได้ JWT + role → เก็บใน Pinia/storage
+       │      │      - redirect ตาม role
+       │      │
+       │      ├── index.vue
+       │      │      - check role → ส่งเข้าหน้า viewer/admin ตามสิทธิ์
+       │      │
+       │      ├── admin/
+       │      │      ├── users.vue         (create/delete user)
+       │      │      ├── permissions.vue   (map user ↔ device)
+       │      │      └── dashboards.vue    (upload PNG dashboard)
+       │      │
+       │      └── viewer/
+       │             └── dashboards.vue    (ดู Dashboard UI คล้าย Grafana)
+       │
+       ├── Components
+       │      ├── NavBar.vue
+       │      ├── SideMenu.vue
+       │      ├── DashboardCard.vue
+       │      ├── FileUploader.vue
+       │      └── DeviceSelector.vue
+       |
+       └── Services (API Axios Wrapper)
+              ├── api.js
+              │      - auto inject JWT header
+              │      - baseURL = https://api.vecskill.ovec
+              ├── user.service.js
+              ├── auth.service.js
+              ├── device.service.js
+              └── dashboard.service.js
+    </pre>
+
+  </div>
+</body>
+</html>
